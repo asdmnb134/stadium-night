@@ -154,7 +154,7 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 body.panel-hidden #fanNote { display: none; }
 
 /* mixing desk */
-.mixer { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; padding: 6px 4px 4px; border-radius: 8px;
+.mixer { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; padding: 6px 4px 4px; border-radius: 8px;
   background: linear-gradient(180deg, rgba(0,0,0,0.35), rgba(0,0,0,0.15)); border: 1px solid rgba(255,255,255,0.06); }
 .mixer .ch { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
 .mixer .ch-master { border-left: 1px solid rgba(255,255,255,0.08); }

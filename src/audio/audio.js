@@ -3,6 +3,10 @@ import { analyseTrack } from './analyse.js';
 import { matchSong, songById } from '../show/songs.js';
 import { sp, SpotifyPlayer } from './spotify.js';
 import { CrowdSound } from './crowd.js';
+import choirUrl from './choir.worklet.js?url';
+
+// how hard the crowd sings along in each part of the song
+const SING = { Intro: 0.3, Verse: 0.5, Hook: 1, Bridge: 0.55, Drop: 1, Outro: 0.7 };
 
 const dB = (x) => Math.pow(10, x / 20);
 // gentle soft clip: clean up to 0.6, then rounds off towards 1 (loud without harsh distortion)
@@ -14,7 +18,7 @@ function softClipCurve() {
   }
   return c;
 }
-export const MIX_DEFAULTS = { master: 1, music: 1, crowd: 0.8, echo: 0.5, bass: 6, loud: 5 };
+export const MIX_DEFAULTS = { master: 1, music: 1, crowd: 0.8, sing: 1, echo: 0.5, bass: 6, loud: 5 };
 
 // ---------------------------------------------------------------------------------------------
 // Two music sources:
@@ -132,10 +136,20 @@ export class Audio {
     this.crowdFader = ctx.createGain(); this.crowdFader.gain.value = M.crowd;
     this.crowdFader.connect(this.master);
     this.crowdSnd = new CrowdSound(ctx, this.crowdFader, this.verb);
+    // the crowd singing along with the vocal of the song you loaded (see choir.worklet.js)
+    this.singLevel = ctx.createGain(); this.singLevel.gain.value = 0;
+    this.singFader = ctx.createGain(); this.singFader.gain.value = M.sing * 6;
+    this.singLevel.connect(this.singFader).connect(this.crowdFader);
+    const singVerb = ctx.createGain(); singVerb.gain.value = 0.6; this.singFader.connect(singVerb).connect(this.verb);
+    ctx.audioWorklet?.addModule(choirUrl).then(() => {
+      this.choir = new AudioWorkletNode(ctx, 'crowd-choir', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' });
+      this.trackGain.connect(this.choir);
+      this.choir.connect(this.singLevel);
+    }).catch((e) => console.warn('crowd sing-along unavailable', e));
 
     // ---- meters
     this.meters = {};
-    for (const [k, node] of [['music', this.musicFader], ['crowd', this.crowdFader], ['master', this.out]]) {
+    for (const [k, node] of [['music', this.musicFader], ['crowd', this.crowdFader], ['sing', this.singFader], ['master', this.out]]) {
       const an = ctx.createAnalyser(); an.fftSize = 1024; node.connect(an);
       this.meters[k] = { an, buf: new Float32Array(an.fftSize), peak: 0 };
     }
@@ -154,6 +168,7 @@ export class Audio {
     if (key === 'master') this.out.gain.setTargetAtTime(state.muted ? 0 : v, t, 0.03);
     if (key === 'music') this.musicFader.gain.setTargetAtTime(v, t, 0.03);
     if (key === 'crowd') this.crowdFader.gain.setTargetAtTime(v, t, 0.03);
+    if (key === 'sing') this.singFader.gain.setTargetAtTime(v * 6, t, 0.03);
     if (key === 'echo') { this.verbRet.gain.setTargetAtTime(0.55 * v, t, 0.05); this.delayRet.gain.setTargetAtTime(0.32 * v, t, 0.05); }
     if (key === 'bass') this.bassEq.gain.setTargetAtTime(v, t, 0.05);
     if (key === 'loud') this.drive.gain.setTargetAtTime(dB(v), t, 0.05);
@@ -478,6 +493,10 @@ export class Audio {
       beat: (showT - BEAT_OFFSET) / BEAT,
       beatToCtx: (n) => ctx.currentTime + (BEAT_OFFSET + n * BEAT - showT),
     });
+    // sing-along: only your own songs (Spotify audio can't be heard by the page), loudest on hooks
+    const own = this.running && !this.spSong && !!this.tracks[this.current]?.buffer;
+    const sing = own ? (SING[state.section] ?? 0.5) * (0.6 + 0.4 * state.energy) : 0;
+    this.singLevel.gain.setTargetAtTime(sing, ctx.currentTime, sing > this.singLevel.gain.value ? 0.8 : 0.4);
     if (!this.running) return;
     if (this.spSong) { this.spotifyTick(); return; }
     if (this.usingTrack) { this.listen(); return; }

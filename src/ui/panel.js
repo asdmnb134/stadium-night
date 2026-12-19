@@ -8,16 +8,17 @@ import { MIX_DEFAULTS } from '../audio/audio.js';
 const CHANNELS = [
   ['music', 'Ye', 0, 1.5, 0.01, 'pct', true],
   ['crowd', 'Crowd', 0, 1.5, 0.01, 'pct', true],
-  ['echo', 'Stadium', 0, 1, 0.01, 'pct', false],
+  ['sing', 'Sing', 0, 1.5, 0.01, 'pct', true],
+  ['echo', 'Echo', 0, 1, 0.01, 'pct', false],
   ['bass', 'Bass', 0, 12, 0.5, 'db', false],
   ['loud', 'Loud', 0, 10, 0.5, 'db', false],
   ['master', 'Master', 0, 1, 0.01, 'pct', true],
 ];
 const MIX_PRESETS = {
   Stadium: MIX_DEFAULTS,
-  'Front Row': { master: 1, music: 1.25, crowd: 0.55, echo: 0.25, bass: 8, loud: 6 },
-  'In the Crowd': { master: 1, music: 0.8, crowd: 1.35, echo: 0.8, bass: 6, loud: 5 },
-  Soundboard: { master: 1, music: 1.1, crowd: 0, echo: 0.08, bass: 5, loud: 4 },
+  'Front Row': { master: 1, music: 1.25, crowd: 0.55, sing: 0.7, echo: 0.25, bass: 8, loud: 6 },
+  'In the Crowd': { master: 1, music: 0.8, crowd: 1.35, sing: 1.4, echo: 0.8, bass: 6, loud: 5 },
+  Soundboard: { master: 1, music: 1.1, crowd: 0, sing: 0, echo: 0.08, bass: 5, loud: 4 },
 };
 const mixFmt = (f, v) => (f === 'db' ? '+' + (+v).toFixed(v % 1 ? 1 : 0) + ' dB' : Math.round(v * 100) + '%');
 
@@ -358,8 +359,8 @@ export class Panel {
     }
     const note = this.el.querySelector('#p-mixnote');
     if (note) note.textContent = this.d.audio.spSong
-      ? 'Spotify plays outside this page\'s mixer: Ye and Master set Spotify\'s own volume (max 100%). Stadium, Bass and Loud work on your own files and the built-in mix. Turn your PC volume up for more.'
-      : 'Loud pushes the music into a limiter: louder without clipping.';
+      ? 'Spotify plays outside this page\'s mixer: Ye and Master set Spotify\'s own volume (max 100%). The crowd can\'t sing along to Spotify (its audio is locked) - load your own song files for that. Echo, Bass and Loud work on your own files too.'
+      : 'Sing: the crowd sings along with the vocals of songs you load, loudest on the hooks. Loud pushes the music into a limiter without clipping.';
   }
 
   // level meters on the mixer, ~30 fps while the panel is open
