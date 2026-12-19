@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.blend1
+__pycache__/
+# never commit song files: music/ is for audio you own, kept on your computer only
+music/*
+!music/.gitkeep
+.env*
