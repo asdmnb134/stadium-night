@@ -16,17 +16,23 @@ attribute vec3 iPar;          // length, tan(half angle), intensity
 varying float vT, vEdge, vDepth;
 varying vec3 vCol, vWorld;
 void main() {
-  vec3 d = normalize(iDir);
+  // guard every normalize: an unused beam has a zero direction, and normalize(0) is NaN on
+  // NVIDIA/D3D. One NaN pixel is enough for bloom to smear a flickering black block over the screen.
+  float dl = length(iDir);
+  vec3 d = dl > 1e-5 ? iDir / dl : vec3(0.0, -1.0, 0.0);
   vec3 up = abs(d.y) < 0.95 ? vec3(0, 1, 0) : vec3(1, 0, 0);
-  vec3 x = normalize(cross(up, d)), y = cross(d, x);
+  vec3 cx = cross(up, d);
+  vec3 x = cx / max(length(cx), 1e-5), y = cross(d, x);
   float t = position.z;                         // 0..1 along the beam
   float r = (iPar.y < 0.004 ? 0.03 : 0.16) + iPar.x * t * iPar.y;   // lasers are pencil-thin
   vec3 wp = iStart + d * (t * iPar.x) + (x * position.x + y * position.y) * r;
-  vec3 n = normalize(x * position.x + y * position.y);
-  vec3 v = normalize(cameraPosition - wp);
+  vec3 rad = x * position.x + y * position.y;
+  vec3 n = rad / max(length(rad), 1e-5);
+  vec3 cv = cameraPosition - wp;
+  vec3 v = cv / max(length(cv), 1e-5);
   vEdge = abs(dot(n, v));
   vT = t;
-  vCol = iCol * iPar.z;
+  vCol = dl > 1e-5 ? max(iCol * iPar.z, vec3(0.0)) : vec3(0.0);
   vWorld = wp;
   vec4 mv = viewMatrix * vec4(wp, 1.0);
   vDepth = -mv.z;
@@ -44,12 +50,16 @@ float noise(vec3 p) {
              mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
 }
 void main() {
-  float core = pow(clamp(vEdge, 0.0, 1.0), 2.2);
-  float along = pow(max(1.0 - vT, 0.0), 1.4) * smoothstep(0.0, 0.02, vT) + 0.25 * exp(-vT * 30.0);
+  // pow() never gets a base of exactly 0: NVIDIA's D3D compiler fuses the two pow() calls into
+  // exp2(a*log2(x) + b*log2(y)) and turns 0 * inf into NaN pixels
+  float t = clamp(vT, 0.0, 1.0);
+  float core = pow(clamp(vEdge, 1e-4, 1.0), 2.2);
+  float along = pow(max(1.0 - t, 1e-4), 1.4) * smoothstep(0.0, 0.02, t) + 0.25 * exp(-t * 30.0);
   float swirl = 0.55 + 0.45 * noise(vWorld * 0.35 + vec3(0.0, uTime * 0.25, uTime * 0.12));
   float near = smoothstep(1.0, 6.0, vDepth);    // don't fill the screen when the camera is inside a beam
   float a = core * along * swirl * uHaze * near;
-  gl_FragColor = vec4(vCol * a, 1.0);
+  // last line of defence: clamp() maps NaN to 0 on D3D and keeps values inside half-float range
+  gl_FragColor = vec4(clamp(vCol * a, 0.0, 1000.0), 1.0);
 }
 `;
 

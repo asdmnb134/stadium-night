@@ -71,6 +71,12 @@ async function boot() {
   const composer = new EffectComposer(renderer, rt);
   composer.addPass(new RenderPass(scene, camera));
   const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.55, 0.5, 1.0);
+  // Safety net: clamp what bloom blurs. A single NaN/Inf pixel from any shader would otherwise be
+  // smeared by the blur into a flickering black block (clamp() maps NaN to 0 on D3D/ANGLE).
+  bloom.materialHighPassFilter.fragmentShader = bloom.materialHighPassFilter.fragmentShader.replace(
+    'vec4 texel = texture2D( tDiffuse, vUv );',
+    'vec4 texel = clamp( texture2D( tDiffuse, vUv ), 0.0, 1000.0 );');
+  if (!bloom.materialHighPassFilter.fragmentShader.includes('clamp( texture2D')) console.warn('bloom NaN guard not applied');
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
