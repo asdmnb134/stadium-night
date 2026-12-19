@@ -152,3 +152,20 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 
 #fanNote { position: fixed; left: 12px; bottom: 8px; font: 10px/1.3 system-ui, sans-serif; color: rgba(255,255,255,0.35); pointer-events: none; z-index: 5; }
 body.panel-hidden #fanNote { display: none; }
+
+/* mixing desk */
+.mixer { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; padding: 6px 4px 4px; border-radius: 8px;
+  background: linear-gradient(180deg, rgba(0,0,0,0.35), rgba(0,0,0,0.15)); border: 1px solid rgba(255,255,255,0.06); }
+.mixer .ch { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.mixer .ch-master { border-left: 1px solid rgba(255,255,255,0.08); }
+.mixer .ch > span { font-size: 9.5px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.75; }
+.mixer output { font: 9.5px ui-monospace, monospace; opacity: 0.8; white-space: nowrap; }
+.mixer .fd { display: flex; gap: 3px; align-items: stretch; height: 118px; }
+.mixer .vf { writing-mode: vertical-lr; direction: rtl; width: 22px; height: 118px; margin: 0; accent-color: #e8e3d8; cursor: ns-resize; }
+.mixer .meter { position: relative; width: 5px; border-radius: 2px; background: rgba(255,255,255,0.07); overflow: hidden; }
+.mixer .meter i { position: absolute; left: 0; right: 0; bottom: 0; height: 0;
+  background: linear-gradient(0deg, #2bd46a 0%, #2bd46a 62%, #e9cf3a 80%, #ff4b3a 100%); background-size: 100% 118px; background-position: bottom; }
+.mixer .meter b { position: absolute; left: 0; right: 0; height: 2px; bottom: 0; background: #fff; opacity: 0.8; }
+.mixer .meter.hot b { background: #ff4b3a; }
+.row4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 6px; }
+.mix-presets .b { padding: 6px 2px; font-size: 10.5px; }

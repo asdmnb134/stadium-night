@@ -2,6 +2,24 @@ import { state, on, emit, BPM } from '../core/state.js';
 import { VIEWS } from '../camera/cameras.js';
 import { SONGS } from '../show/songs.js';
 import { sp } from '../audio/spotify.js';
+import { MIX_DEFAULTS } from '../audio/audio.js';
+
+// mixing desk channels: key, label, min, max, step, format, has a level meter
+const CHANNELS = [
+  ['music', 'Ye', 0, 1.5, 0.01, 'pct', true],
+  ['crowd', 'Crowd', 0, 1.5, 0.01, 'pct', true],
+  ['echo', 'Stadium', 0, 1, 0.01, 'pct', false],
+  ['bass', 'Bass', 0, 12, 0.5, 'db', false],
+  ['loud', 'Loud', 0, 10, 0.5, 'db', false],
+  ['master', 'Master', 0, 1, 0.01, 'pct', true],
+];
+const MIX_PRESETS = {
+  Stadium: MIX_DEFAULTS,
+  'Front Row': { master: 1, music: 1.25, crowd: 0.55, echo: 0.25, bass: 8, loud: 6 },
+  'In the Crowd': { master: 1, music: 0.8, crowd: 1.35, echo: 0.8, bass: 6, loud: 5 },
+  Soundboard: { master: 1, music: 1.1, crowd: 0, echo: 0.08, bass: 5, loud: 4 },
+};
+const mixFmt = (f, v) => (f === 'db' ? '+' + (+v).toFixed(v % 1 ? 1 : 0) + ' dB' : Math.round(v * 100) + '%');
 
 // ---------------------------------------------------------------------------------------------
 // Right-hand control panel. Every control maps to a Director action or a state value; toggles
@@ -112,8 +130,21 @@ export class Panel {
         </div>
         <div class="views" id="p-tracks"></div>
         <div class="row3">${this.btn('30s Highlights', 'spark', 'highlights', { toggle: 'highlights', tip: 'Play only the best 30 seconds of each song (detected automatically)' })}</div>
-        ${this.slider('Volume', 'volume', 0, 1, 0.01)}
         <input type="file" id="p-file" accept="audio/*" multiple hidden>
+      `)}
+      ${this.section('mixer', 'Mixer', `
+        <div class="mixer">${CHANNELS.map(([k, label, min, max, step, f, meter]) => `
+          <div class="ch${k === 'master' ? ' ch-master' : ''}">
+            <output data-mixout="${k}">${mixFmt(f, this.d.audio.mix[k])}</output>
+            <div class="fd">
+              <input type="range" class="vf" data-mix="${k}" min="${min}" max="${max}" step="${step}" value="${this.d.audio.mix[k]}" title="${label}">
+              ${meter ? `<div class="meter" data-meter="${k}"><i></i><b></b></div>` : ''}
+            </div>
+            <span>${label}</span>
+          </div>`).join('')}
+        </div>
+        <div class="row4 mix-presets">${Object.keys(MIX_PRESETS).map((p) => `<button class="b" data-preset="${p}"><span>${p}</span></button>`).join('')}</div>
+        <div class="sub" id="p-mixnote"></div>
       `)}
       ${this.section('spotify', 'Spotify', `
         <div class="sp-box" id="p-sp"></div>
@@ -236,7 +267,24 @@ export class Panel {
       else { this.slot = b.dataset.song; this.el.querySelector('#p-file').click(); }
     });
     this.renderTracks();
+    this.syncMixer();
+    this.meters();
+    this.el.addEventListener('click', (e) => {
+      const p = e.target.closest('[data-preset]');
+      if (!p) return;
+      const v = MIX_PRESETS[p.dataset.preset];
+      for (const [k] of CHANNELS) this.d.audio.setMix(k, v[k]);
+      this.syncMixer();
+    });
     this.el.addEventListener('input', (e) => {
+      const mk = e.target.dataset.mix;
+      if (mk) {
+        const v = parseFloat(e.target.value);
+        this.d.audio.setMix(mk, v);
+        const ch = CHANNELS.find((c) => c[0] === mk);
+        this.el.querySelector(`[data-mixout="${mk}"]`).textContent = mixFmt(ch[5], v);
+        return;
+      }
       const k = e.target.dataset.key;
       if (!k) return;
       state[k] = parseFloat(e.target.value);
@@ -300,6 +348,39 @@ export class Panel {
     if (added.length) { this.d.playTrack(added[0]).then(() => { if (!state.playing) this.d.startShow(); }); }
   }
 
+  syncMixer() {
+    const M = this.d.audio.mix;
+    for (const [k, , , , , f] of CHANNELS) {
+      const i = this.el.querySelector(`[data-mix="${k}"]`);
+      if (i && document.activeElement !== i) i.value = M[k];
+      const o = this.el.querySelector(`[data-mixout="${k}"]`);
+      if (o) o.textContent = mixFmt(f, M[k]);
+    }
+    const note = this.el.querySelector('#p-mixnote');
+    if (note) note.textContent = this.d.audio.spSong
+      ? 'Spotify plays outside this page\'s mixer: Ye and Master set Spotify\'s own volume (max 100%). Stadium, Bass and Loud work on your own files and the built-in mix. Turn your PC volume up for more.'
+      : 'Loud pushes the music into a limiter: louder without clipping.';
+  }
+
+  // level meters on the mixer, ~30 fps while the panel is open
+  meters() {
+    const tick = () => {
+      requestAnimationFrame(tick);
+      const box = this.el.querySelector('.mixer');
+      if (!box || !box.offsetParent || !this.d.audio.ctx) return;
+      if ((this.mt = (this.mt || 0) + 1) % 2) return;
+      const L = this.d.audio.levels();
+      for (const [k, v] of Object.entries(L)) {
+        const m = this.el.querySelector(`[data-meter="${k}"]`);
+        if (!m) continue;
+        m.firstElementChild.style.height = (v.level * 100).toFixed(1) + '%';
+        m.lastElementChild.style.bottom = (v.peak * 100).toFixed(1) + '%';
+        m.classList.toggle('hot', v.peak > 0.94);
+      }
+    };
+    tick();
+  }
+
   flash(msg) {
     this.d.audio.setStatus(msg);
   }
@@ -327,6 +408,7 @@ export class Panel {
 
   renderTracks() {
     this.renderSpotify();
+    this.syncMixer?.();
     const a = this.d.audio;
     const box = this.el.querySelector('#p-tracks');
     if (!box) return;

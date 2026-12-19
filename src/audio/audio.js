@@ -2,6 +2,19 @@ import { state, emit, BEAT, BPM, BEAT_OFFSET, setTempo } from '../core/state.js'
 import { analyseTrack } from './analyse.js';
 import { matchSong, songById } from '../show/songs.js';
 import { sp, SpotifyPlayer } from './spotify.js';
+import { CrowdSound } from './crowd.js';
+
+const dB = (x) => Math.pow(10, x / 20);
+// gentle soft clip: clean up to 0.6, then rounds off towards 1 (loud without harsh distortion)
+function softClipCurve() {
+  const n = 4096, c = new Float32Array(n), k = 0.6;
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 4 - 2, a = Math.abs(x);
+    c[i] = Math.sign(x) * (a <= k ? a : k + (1 - k) * Math.tanh((a - k) / (1 - k)));
+  }
+  return c;
+}
+export const MIX_DEFAULTS = { master: 1, music: 1, crowd: 0.8, echo: 0.5, bass: 6, loud: 5 };
 
 // ---------------------------------------------------------------------------------------------
 // Two music sources:
@@ -48,6 +61,11 @@ export class Audio {
     this.spotify = new SpotifyPlayer();
     this.spotify.onStatus = (m) => this.setStatus(m);
     this.spSong = null;
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem('yestadium.mix') || '{}'); } catch { /* ignore */ }
+    this.mix = { ...MIX_DEFAULTS, ...saved };
+    state.volume = this.mix.master;
+    this.spotify.volume = this.spotifyVol();
   }
 
   get usingTrack() { return this.current >= 0 && !!this.tracks[this.current]?.buffer; }
@@ -55,35 +73,47 @@ export class Audio {
 
   init() {
     if (this.ctx) return;
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'playback' });
     this.ctx = ctx;
-    this.master = ctx.createGain();
-    this.master.gain.value = state.muted ? 0 : state.volume;
-    const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -14; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.2;
-    this.master.connect(comp).connect(ctx.destination);
+    const M = this.mix;
 
-    this.music = ctx.createGain(); this.music.gain.value = 0.85;
+    // ---- master: mix bus → loudness drive → soft clipper → limiter → master fader → speakers
+    this.master = ctx.createGain();                       // the mix bus (unity); fx and returns land here
+    this.drive = ctx.createGain(); this.drive.gain.value = dB(M.loud);
+    this.clipper = ctx.createWaveShaper(); this.clipper.curve = softClipCurve(); this.clipper.oversample = '4x';
+    this.limiter = ctx.createDynamicsCompressor();
+    this.limiter.threshold.value = -3; this.limiter.knee.value = 0; this.limiter.ratio.value = 20;
+    this.limiter.attack.value = 0.001; this.limiter.release.value = 0.12;
+    this.out = ctx.createGain(); this.out.gain.value = state.muted ? 0 : M.master;
+    this.master.connect(this.drive).connect(this.clipper).connect(this.limiter).connect(this.out).connect(ctx.destination);
+
+    // ---- stadium: a big hall reverb + the echo coming back off the far stands
     this.verb = ctx.createConvolver();
-    this.verb.buffer = this.impulse(3.2, 2.6);
-    const wet = ctx.createGain(); wet.gain.value = 0.32;
-    this.music.connect(this.master);
-    this.music.connect(this.verb).connect(wet).connect(this.master);
+    this.verb.buffer = this.impulse(3.8, 2.3);
+    this.verbRet = ctx.createGain(); this.verbRet.gain.value = 0.55 * M.echo;
+    this.verb.connect(this.verbRet).connect(this.master);
+    this.delay = ctx.createDelay(1); this.delay.delayTime.value = 0.23;
+    const fb = ctx.createGain(); fb.gain.value = 0.3;
+    const dlp = ctx.createBiquadFilter(); dlp.type = 'lowpass'; dlp.frequency.value = 2400;
+    this.delay.connect(dlp).connect(fb).connect(this.delay);
+    this.delayRet = ctx.createGain(); this.delayRet.gain.value = 0.32 * M.echo;
+    dlp.connect(this.delayRet).connect(this.master);
 
+    // ---- music channel ("Ye"): bass boost → presence → glue compressor → make-up → fader
+    this.musicBus = ctx.createGain();
+    this.bassEq = ctx.createBiquadFilter(); this.bassEq.type = 'lowshelf'; this.bassEq.frequency.value = 95; this.bassEq.gain.value = M.bass;
+    const pres = ctx.createBiquadFilter(); pres.type = 'peaking'; pres.frequency.value = 2800; pres.Q.value = 0.8; pres.gain.value = 2;
+    const glue = ctx.createDynamicsCompressor();
+    glue.threshold.value = -18; glue.knee.value = 8; glue.ratio.value = 3; glue.attack.value = 0.01; glue.release.value = 0.25;
+    const makeup = ctx.createGain(); makeup.gain.value = dB(3);
+    this.musicFader = ctx.createGain(); this.musicFader.gain.value = M.music;
+    this.musicBus.connect(this.bassEq).connect(pres).connect(glue).connect(makeup).connect(this.musicFader).connect(this.master);
+    const mVerb = ctx.createGain(); mVerb.gain.value = 0.2; this.musicFader.connect(mVerb).connect(this.verb);
+    const mDly = ctx.createGain(); mDly.gain.value = 0.16; this.musicFader.connect(mDly).connect(this.delay);
+
+    this.music = ctx.createGain(); this.music.gain.value = 0.85;   // built-in show mix instruments
+    this.music.connect(this.musicBus);
     this.noise = this.noiseBuffer(2);
-    // crowd bed
-    const src = ctx.createBufferSource(); src.buffer = this.noiseBuffer(4, true); src.loop = true;
-    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = 0.5;
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600;
-    this.crowdGain = ctx.createGain(); this.crowdGain.gain.value = 0.0;
-    src.connect(bp).connect(lp).connect(this.crowdGain).connect(this.master);
-    this.crowdGain.connect(this.verb);
-    src.start();
-    // crowd roar modulation (slow LFO on the filter so it "breathes")
-    const lfo = ctx.createOscillator(); lfo.frequency.value = 0.13;
-    const lg = ctx.createGain(); lg.gain.value = 260;
-    lfo.connect(lg).connect(bp.frequency); lfo.start();
-
     // waveshaper for the 808
     this.shaper = ctx.createWaveShaper();
     const curve = new Float32Array(1024);
@@ -91,17 +121,59 @@ export class Audio {
     this.shaper.curve = curve;
     this.bassBus = ctx.createGain(); this.bassBus.gain.value = 0.5;
     this.shaper.connect(this.bassBus).connect(this.music);
-
-    // song bus: straight to the PA, with a touch of the stadium reverb; an analyser listens for kicks
+    // your own songs: an analyser listens for kicks
     this.trackGain = ctx.createGain(); this.trackGain.gain.value = 0.92;
     this.analyser = ctx.createAnalyser(); this.analyser.fftSize = 1024; this.analyser.smoothingTimeConstant = 0.2;
     this.freq = new Uint8Array(this.analyser.frequencyBinCount);
-    const send = ctx.createGain(); send.gain.value = 0.1;
     this.trackGain.connect(this.analyser);
-    this.trackGain.connect(this.master);
-    this.trackGain.connect(send).connect(this.verb);
+    this.trackGain.connect(this.musicBus);
+
+    // ---- crowd channel: 118,000 people
+    this.crowdFader = ctx.createGain(); this.crowdFader.gain.value = M.crowd;
+    this.crowdFader.connect(this.master);
+    this.crowdSnd = new CrowdSound(ctx, this.crowdFader, this.verb);
+
+    // ---- meters
+    this.meters = {};
+    for (const [k, node] of [['music', this.musicFader], ['crowd', this.crowdFader], ['master', this.out]]) {
+      const an = ctx.createAnalyser(); an.fftSize = 1024; node.connect(an);
+      this.meters[k] = { an, buf: new Float32Array(an.fftSize), peak: 0 };
+    }
 
     this.timer = setInterval(() => this.pump(), 25);
+  }
+
+  // ---------------------------------------------------------------- mixer
+  // master, music ("Ye"), crowd: 0..1.5 · echo: 0..1 · bass, loud: dB
+  setMix(key, v) {
+    this.mix[key] = v;
+    try { localStorage.setItem('yestadium.mix', JSON.stringify(this.mix)); } catch { /* private mode */ }
+    if (key === 'master') state.volume = v;
+    if (!this.ctx) { if (key === 'master' || key === 'music') this.spotify.setVolume(this.spotifyVol()); return; }
+    const t = this.ctx.currentTime, M = this.mix;
+    if (key === 'master') this.out.gain.setTargetAtTime(state.muted ? 0 : v, t, 0.03);
+    if (key === 'music') this.musicFader.gain.setTargetAtTime(v, t, 0.03);
+    if (key === 'crowd') this.crowdFader.gain.setTargetAtTime(v, t, 0.03);
+    if (key === 'echo') { this.verbRet.gain.setTargetAtTime(0.55 * v, t, 0.05); this.delayRet.gain.setTargetAtTime(0.32 * v, t, 0.05); }
+    if (key === 'bass') this.bassEq.gain.setTargetAtTime(v, t, 0.05);
+    if (key === 'loud') this.drive.gain.setTargetAtTime(dB(v), t, 0.05);
+    if (key === 'master' || key === 'music') this.spotify.setVolume(this.spotifyVol());
+    void M;
+  }
+  // Spotify's audio never enters this page's mixer (it's protected), so its fader sets Spotify's own volume
+  spotifyVol() { return Math.max(0, Math.min(1, this.mix.music * Math.min(1, this.mix.master))); }
+
+  // 0..1 meter levels (peak-hold, ~ -48..0 dBFS)
+  levels() {
+    const out = {};
+    for (const [k, m] of Object.entries(this.meters || {})) {
+      m.an.getFloatTimeDomainData(m.buf);
+      let pk = 0; for (let i = 0; i < m.buf.length; i++) pk = Math.max(pk, Math.abs(m.buf[i]));
+      const v = pk > 0 ? Math.max(0, 1 + (20 * Math.log10(pk)) / 48) : 0;
+      m.peak = Math.max(v, m.peak - 0.02);
+      out[k] = { level: v, peak: m.peak, clip: pk >= 0.999 };
+    }
+    return out;
   }
 
   noiseBuffer(sec, pink = false) {
@@ -170,11 +242,11 @@ export class Audio {
     this.pausedAt = this.clip ? this.clip.start : 0; this.running = false; this.step = 0;
   }
 
-  setMuted(m) { if (this.master) this.master.gain.setTargetAtTime(m ? 0 : state.volume, this.ctx.currentTime, 0.05); }
-  setVolume(v) {
-    if (this.master && !state.muted) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05);
-    this.spotify.setVolume(v);
+  setMuted(m) {
+    if (this.out) this.out.gain.setTargetAtTime(m ? 0 : this.mix.master, this.ctx.currentTime, 0.05);
+    this.spotify.setVolume(m ? 0 : this.spotifyVol());
   }
+  setVolume(v) { this.setMix('master', v); }
 
   // --------------------------------------------------------------- Spotify songs
   // play a setlist song through the user's Spotify account. Tempo comes from the song profile (or
@@ -382,6 +454,7 @@ export class Audio {
       this.source = null;
       this.running = false;
       this.pausedAt = this.clip ? this.clip.start : 0;
+      this.crowdCheer(1.1);
       this.onEnded?.();
     };
     if (dur) src.start(t0, offset, dur); else src.start(t0, offset);
@@ -398,10 +471,13 @@ export class Audio {
   // --------------------------------------------------------------- scheduler
   pump() {
     const ctx = this.ctx;
-    // crowd level follows energy & cheering even when the music is stopped
-    const crowd = 0.05 + state.energy * 0.12 + (this.cheer || 0) * 0.35;
-    this.crowdGain.gain.setTargetAtTime(crowd, ctx.currentTime, 0.25);
-    this.cheer = Math.max(0, (this.cheer || 0) - 0.008);
+    // the crowd reacts all the time, and claps / shouts in time with the music while it plays
+    const showT = this.time;
+    this.crowdSnd.update({
+      energy: state.energy, section: state.section, playing: this.running,
+      beat: (showT - BEAT_OFFSET) / BEAT,
+      beatToCtx: (n) => ctx.currentTime + (BEAT_OFFSET + n * BEAT - showT),
+    });
     if (!this.running) return;
     if (this.spSong) { this.spotifyTick(); return; }
     if (this.usingTrack) { this.listen(); return; }
@@ -419,12 +495,13 @@ export class Audio {
     const end = this.clip ? this.clip.end : (this.spSong.hit.duration - 0.3);
     if (this.clip && p.via === 'web') {
       const left = end - t;
-      p.player?.setVolume(state.volume * Math.max(0, Math.min(1, left / 2, (t - this.clip.start) / 0.4 + 0.05)));
+      p.player?.setVolume((state.muted ? 0 : this.spotifyVol()) * Math.max(0, Math.min(1, left / 2, (t - this.clip.start) / 0.4 + 0.05)));
     }
     if (t >= end && p.playing) {
       p.pause();
       this.running = false;
       this.pausedAt = this.clip ? this.clip.start : 0;
+      this.crowdCheer(1.1);
       this.onEnded?.();
     }
   }
@@ -595,7 +672,7 @@ export class Audio {
     o.start(t); o.stop(t + 1.3); n.start(t, Math.random()); n.stop(t + 0.8);
   }
 
-  crowdCheer(amount = 1) { this.cheer = Math.min(1.2, (this.cheer || 0) + amount); }
+  crowdCheer(amount = 1) { this.crowdSnd?.cheer(amount); }
 }
 
 function BPM_now() { return BPM; }
